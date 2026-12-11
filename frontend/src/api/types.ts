@@ -226,7 +226,10 @@ export type OperationType =
   | "flag_rows"
   | "organize_columns"
   | "sort_rows"
-  | "combine_files";
+  | "combine_files"
+  | "filter_rows"
+  | "fill_down"
+  | "fix_text";
 
 export interface QuickStep {
   id: string;
@@ -303,6 +306,27 @@ export type FlagRule = {
   min?: string | null;
   max?: string | null;
 };
+export type FilterCheck =
+  | "is_one_of"
+  | "contains"
+  | "missing"
+  | "not_missing"
+  | "invalid_email"
+  | "invalid_phone"
+  | "not_number"
+  | "not_date"
+  | "out_of_range";
+export type FilterRule = {
+  column: string;
+  check: FilterCheck;
+  /** is_one_of / contains: the values to look for */
+  values?: string[];
+  ignore_case?: boolean;
+  region?: string | null;
+  region_column?: string | null;
+  min?: string | null;
+  max?: string | null;
+};
 export type SortKey = { column: string; direction: "asc" | "desc" };
 
 export type Operation =
@@ -367,6 +391,9 @@ export type Operation =
   | { type: "flag_rows"; rules: FlagRule[]; column_name: string }
   | { type: "organize_columns"; rename: { column: string; to: string }[]; drop: string[]; order: string[] }
   | { type: "sort_rows"; by: SortKey[]; missing: "last" | "first" }
+  | { type: "filter_rows"; rules: FilterRule[]; match: "any" | "all"; action: "remove" | "keep" }
+  | { type: "fill_down"; columns: string[] }
+  | { type: "fix_text"; columns: string[]; html_entities: boolean }
   | {
       type: "combine_files";
       file_id: string;

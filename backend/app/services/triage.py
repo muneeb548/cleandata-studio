@@ -21,7 +21,7 @@ import copy
 import time
 
 FIX_KINDS = {"duplicates", "empty_rows", "empty_col", "whitespace", "blank", "placeholder", "case", "dates",
-             "mixed", "countries", "amounts", "column_names"}
+             "mixed", "countries", "amounts", "column_names", "encoding"}
 INFO_KINDS = {"outliers", "formula", "no_rows"}
 # Flag checks that cover an issue kind.
 FLAG_COVERS = {"missing": "missing", "emails": "invalid_email", "phones": "invalid_phone", "outliers": "out_of_range",

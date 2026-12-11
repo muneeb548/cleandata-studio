@@ -11,3 +11,4 @@ python-calamine>=0.2.3,<1.0  # fast .xlsx reading (Rust); openpyxl is used when 
 rapidfuzz>=3.0,<4.0    # fast spelling comparison for near-duplicates (C++)
 defusedxml>=0.7.1      # makes openpyxl safe against XML entity-expansion attacks
 phonenumbers>=8.13,<10.0  # validate and format phone numbers from every country (Google libphonenumber)
+ftfy>=6.1,<7.0       # repairs garbled text such as "CafÃ©" (Unicode mojibake) from badly exported files

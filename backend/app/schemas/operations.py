@@ -427,6 +427,64 @@ class CombineFiles(_Op):
         return _clean_new_name(value)
 
 
+class FilterRule(BaseModel):
+    """One condition of "Keep or remove rows"."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    column: ColumnName
+    check: Literal["is_one_of", "contains", "missing", "not_missing", "invalid_email", "invalid_phone",
+                   "not_number", "not_date", "out_of_range"]
+    values: Annotated[list[Annotated[str, StringConstraints(max_length=1000)]], Field(max_length=1000)] = Field(
+        default_factory=list,
+        description='is_one_of: the cell equals one of these values ("test", "cancelled"); contains: the cell '
+                    'contains one of these pieces of text ("@example.com").')
+    ignore_case: bool = Field(True, description="is_one_of / contains: ignore capitals and outer spaces.")
+    region: RegionCode | None = Field(
+        None, description="invalid_phone only: country for numbers written without a + country code."
+    )
+    region_column: ColumnName | None = Field(
+        None, description="invalid_phone only: column that says which country each row is from."
+    )
+    min: Annotated[str, StringConstraints(max_length=50)] | None = Field(
+        None, description="out_of_range only: smallest allowed value, a number (0) or a date (2024-01-01)."
+    )
+    max: Annotated[str, StringConstraints(max_length=50)] | None = Field(
+        None, description="out_of_range only: largest allowed value, a number (120) or a date."
+    )
+
+    @field_validator("region")
+    @classmethod
+    def _check_region(cls, value: str | None) -> str | None:
+        return _upper_region(value)
+
+
+class FilterRows(_Op):
+    """Keep only the rows that match the conditions, or remove them (test entries, cancelled orders, one country)."""
+
+    type: Literal["filter_rows"]
+    rules: Annotated[list[FilterRule], Field(min_length=1, max_length=20)]
+    match: Literal["any", "all"] = Field("any", description="any: a row matches when one condition is true; "
+                                                            "all: only when every condition is true.")
+    action: Literal["remove", "keep"] = Field("remove", description="remove: delete the matching rows; "
+                                                                    "keep: keep only the matching rows.")
+
+
+class FillDown(_Op):
+    """Fill empty cells with the value above them, as in reports where a group name is written only on its first row."""
+
+    type: Literal["fill_down"]
+    columns: ColumnList = Field(default_factory=list)
+
+
+class FixText(_Op):
+    """Repair broken characters (Ã© → é, â€™ → ’), invisible characters and HTML codes such as &amp;."""
+
+    type: Literal["fix_text"]
+    columns: ColumnList = Field(default_factory=list, description="Empty = every text column.")
+    html_entities: bool = Field(True, description="Turn HTML codes such as &amp; and &eacute; into the characters they stand for.")
+
+
 Operation = Annotated[
     Union[
         RemoveDuplicates,
@@ -449,6 +507,9 @@ Operation = Annotated[
         OrganizeColumns,
         SortRows,
         CombineFiles,
+        FilterRows,
+        FillDown,
+        FixText,
     ],
     Field(discriminator="type"),
 ]
@@ -457,7 +518,7 @@ OPERATION_MODELS: dict[str, type[_Op]] = {
     m.model_fields["type"].annotation.__args__[0]: m  # type: ignore[union-attr]
     for m in (RemoveDuplicates, MissingValues, TrimWhitespace, StandardizeText, CleanColumnNames, ConvertType, RemoveEmpty,
               FindReplace, SplitColumn, MergeColumns, StandardizePhone, StandardizeCountry, CleanEmail, CleanNumbers, MapValues, NearDuplicates, FlagRows,
-              OrganizeColumns, SortRows, CombineFiles)
+              OrganizeColumns, SortRows, CombineFiles, FilterRows, FillDown, FixText)
 }
 
 

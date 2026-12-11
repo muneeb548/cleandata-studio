@@ -33,7 +33,10 @@ from app.schemas.operations import (  # noqa: E402,F401
     CleanNumbers,
     CombineFiles,
     ConvertType,
+    FillDown,
+    FilterRows,
     FindReplace,
+    FixText,
     FlagRows,
     MapValues,
     MergeColumns,
@@ -51,7 +54,7 @@ from app.schemas.operations import (  # noqa: E402,F401
     TrimWhitespace,
 )
 
-DESTRUCTIVE_TYPES = {"remove_duplicates", "remove_empty"}
+DESTRUCTIVE_TYPES = {"remove_duplicates", "remove_empty", "filter_rows"}
 # Operation types that can remove rows or columns with at least one of their settings.
 DATA_LOSS_TYPES = DESTRUCTIVE_TYPES | {"missing_values", "split_column", "merge_columns", "near_duplicates", "organize_columns",
                                        "combine_files"}
@@ -1375,6 +1378,186 @@ def flag_rows(df: pd.DataFrame, op: FlagRows) -> OpResult:
                     details={"added_columns": added, "rule_counts": counts, "touched": [name]})
 
 
+# --------------------------------------------------------------------------- keep or remove rows
+
+FILTER_LABELS = {
+    "is_one_of": "is one of",
+    "contains": "contains",
+    "missing": "is empty",
+    "not_missing": "is not empty",
+    "invalid_email": "is not a valid email",
+    "invalid_phone": "is not a valid phone number",
+    "not_number": "is not a number",
+    "not_date": "is not a date",
+    "out_of_range": "is outside the allowed range",
+}
+
+
+def _filter_mask(df: pd.DataFrame, rule) -> pd.Series:
+    s = df[rule.column]
+    if rule.check in ("is_one_of", "contains"):
+        values = [v for v in rule.values if v.strip() != ""] if rule.ignore_case else [v for v in rule.values if v != ""]
+        if not values:
+            raise AppError("no_values", f'Type at least one value for "{rule.column}".',
+                           'Separate several values with commas, for example "test, demo".')
+        text = _canon(s)
+        if rule.ignore_case:
+            text = text.str.strip().str.casefold()
+            values = [v.strip().casefold() for v in values]
+        if rule.check == "is_one_of":
+            hit = text.isin(values)
+        else:
+            pattern = "|".join(re.escape(v) for v in values)
+            hit = text.str.contains(pattern, regex=True)
+        return hit.fillna(False).astype(bool)
+    if rule.check == "not_missing":
+        return s.notna()
+    # The other checks are the same as in "Flag rows for review", so both give the same answer.
+    return _flag_mask(df, rule).fillna(False).astype(bool)
+
+
+def _describe_rule(rule) -> str:
+    words = FILTER_LABELS[rule.check]
+    if rule.check in ("is_one_of", "contains"):
+        shown = ", ".join(f'"{v.strip()}"' for v in rule.values[:3] if v.strip())
+        more = f" (+{len(rule.values) - 3} more)" if len(rule.values) > 3 else ""
+        return f'"{rule.column}" {words} {shown}{more}'
+    if rule.check == "out_of_range":
+        low, high = (rule.min or "").strip(), (rule.max or "").strip()
+        limits = f"{low} to {high}" if low and high else f"below {low}" if low else f"above {high}"
+        return f'"{rule.column}" is {limits}'
+    return f'"{rule.column}" {words}'
+
+
+def filter_rows(df: pd.DataFrame, op: FilterRows) -> OpResult:
+    _require_columns(df, [r.column for r in op.rules])
+    if not len(df):
+        return OpResult(df.copy(deep=False), "There are no rows to filter.")
+    masks = [_filter_mask(df, r) for r in op.rules]
+    match = masks[0].copy()
+    for m in masks[1:]:
+        match = (match & m) if op.match == "all" else (match | m)
+    drop = match if op.action == "remove" else ~match
+    n = int(drop.sum())
+    counts = [{"rule": _describe_rule(r), "rows": int(m.sum())} for r, m in zip(op.rules, masks)]
+    joiner = " and " if op.match == "all" else " or "
+    condition = joiner.join(_describe_rule(r) for r in op.rules)
+    out = df.loc[~drop].copy(deep=False)
+    if not n:
+        if op.action == "remove":
+            return OpResult(out, f"No rows where {condition}, so nothing was removed.", details={"rule_counts": counts})
+        return OpResult(out, f"Every row already matches ({condition}), so nothing was removed.",
+                        details={"rule_counts": counts})
+    if n == len(df):
+        return OpResult(out, f"This would remove all {_plural(n, 'row')}.", rows_removed=n,
+                        blocked="Every row would be removed. Check the conditions: maybe choose Keep instead of Remove, "
+                                "or the other way round.",
+                        details={"rule_counts": counts, "removed_index": drop[drop].index.tolist()})
+    if op.action == "remove":
+        summary = f"Removed {_plural(n, 'row')} where {condition}."
+    else:
+        summary = f"Kept {_plural(len(out), 'row')} where {condition} and removed the other {_plural(n, 'row')}."
+    return OpResult(out, summary, rows_removed=n,
+                    details={"rule_counts": counts, "removed_index": drop[drop].index.tolist()})
+
+
+# --------------------------------------------------------------------------- fill down
+
+def fill_down(df: pd.DataFrame, op: FillDown) -> OpResult:
+    cols = _require_columns(df, op.columns)
+    out = df.copy(deep=False)
+    touched: list[str] = []
+    still_empty = 0
+    for c in cols:
+        s = df[c]
+        if not s.isna().any():
+            continue
+        filled = s.ffill()
+        if pd.api.types.is_string_dtype(s) and not pd.api.types.is_bool_dtype(s):
+            filled = filled.astype(s.dtype)
+        if filled.isna().sum() == s.isna().sum():
+            still_empty += int(s.isna().sum())
+            continue
+        still_empty += int(filled.isna().sum())
+        out[c] = filled
+        touched.append(c)
+    changed, _ = count_changed_cells(df, out, columns=touched)
+    if not changed:
+        return OpResult(out, "No empty cells below a value, so nothing was filled.")
+    summary = f"Filled {_plural(changed, 'empty cell')} with the value above in {_plural(len(touched), 'column')}."
+    warnings = []
+    if still_empty:
+        warnings.append(f"{_plural(still_empty, 'cell')} at the top of a column had no value above and stay empty.")
+    return OpResult(out, summary, cells_changed=changed, warnings=warnings, details={"touched": touched})
+
+
+# --------------------------------------------------------------------------- fix broken characters
+
+# Spaces that look normal but do not match a normal space (copied from web pages, PDFs and Excel).
+_ODD_SPACES = re.compile("[\u00a0\u2007\u202f\u2000-\u200a\u3000]")
+# Invisible characters that only get in the way. Zero-width joiners (U+200C, U+200D) are kept on
+# purpose: Urdu, Persian, Hindi and emoji need them.
+_INVISIBLE = re.compile("[\u200b\u2060\ufeff\u00ad]")
+
+
+def _fixer():
+    try:
+        import ftfy
+    except ImportError as exc:  # pragma: no cover - ftfy is in requirements.txt
+        raise AppError("missing_library", "Fixing broken characters needs the ftfy library.",
+                       "Run: pip install -r requirements.txt") from exc
+    return ftfy
+
+
+def fix_text_value(value: str, html_entities: bool = True) -> str:
+    """One cell: mojibake (CafÃ© → Café), odd spaces, invisible characters, HTML codes."""
+    ftfy = _fixer()
+    fixed = ftfy.fix_text(
+        value,
+        unescape_html="auto" if html_entities else False,
+        uncurl_quotes=False,        # “quotes” are not broken
+        fix_character_width=False,  # full-width letters are normal in Chinese and Japanese text
+        fix_latin_ligatures=False,
+        fix_line_breaks=False,
+        normalization="NFC",
+    )
+    fixed = _ODD_SPACES.sub(" ", fixed)
+    return _INVISIBLE.sub("", fixed)
+
+
+def fix_text(df: pd.DataFrame, op: FixText) -> OpResult:
+    if op.columns:
+        cols = _require_columns(df, op.columns)
+        _require_text(df, cols, "Fixing characters")
+    else:
+        cols = _text_columns(df)
+    out = df.copy(deep=False)
+    touched: list[str] = []
+    blanks = 0
+    for c in cols:
+        s = df[c]
+        values = s.dropna()
+        if not len(values):
+            continue
+        uniques = pd.unique(values.astype(str))
+        mapping = {v: fix_text_value(v, op.html_entities) for v in uniques}
+        mapping = {k: v for k, v in mapping.items() if k != v}
+        if not mapping:
+            continue
+        fixed = s.map(lambda v: mapping.get(v, v) if isinstance(v, str) else v).astype(s.dtype)
+        empty = (fixed.str.strip() == "").fillna(False) & (s.str.strip() != "").fillna(False)
+        blanks += int(empty.sum())
+        out[c] = fixed.mask(empty, pd.NA)
+        touched.append(c)
+    changed, _ = count_changed_cells(df, out, columns=touched)
+    if not changed:
+        return OpResult(out, "No broken or invisible characters found.")
+    summary = f"Fixed characters in {_plural(changed, 'cell')} in {_plural(len(touched), 'column')}."
+    if blanks:
+        summary += f" {_plural(blanks, 'cell')} held only invisible characters and are now missing."
+    return OpResult(out, summary, cells_changed=changed, details={"touched": touched})
+
+
 def organize_columns(df: pd.DataFrame, op: OrganizeColumns) -> OpResult:
     renames = {r.column: r.to for r in op.rename}
     _require_columns(df, [*renames, *op.drop, *op.order], allow_empty=True)
@@ -1467,6 +1650,9 @@ HANDLERS = {
     "flag_rows": flag_rows,
     "organize_columns": organize_columns,
     "sort_rows": sort_rows,
+    "filter_rows": filter_rows,
+    "fill_down": fill_down,
+    "fix_text": fix_text,
     "combine_files": None,  # needs the session's added files: see run_operation
 }
 
@@ -1491,6 +1677,9 @@ LABELS = {
     "organize_columns": "Organize columns",
     "sort_rows": "Sort rows",
     "combine_files": "Combine files",
+    "filter_rows": "Keep or remove rows",
+    "fill_down": "Fill down",
+    "fix_text": "Fix broken characters",
 }
 
 
