@@ -216,6 +216,7 @@ export type OperationType =
   | "remove_empty"
   | "find_replace"
   | "split_column"
+  | "split_name"
   | "merge_columns"
   | "standardize_phone"
   | "standardize_country"
@@ -363,6 +364,16 @@ export type Operation =
       separator: string;
       names: string[];
       split_from: "start" | "end";
+      keep_original: boolean;
+    }
+  | {
+      type: "split_name";
+      column: string;
+      title_column: string | null;
+      first_column: string;
+      middle_column: string | null;
+      last_column: string;
+      suffix_column: string | null;
       keep_original: boolean;
     }
   | { type: "merge_columns"; columns: string[]; separator: string; new_name: string; keep_originals: boolean }

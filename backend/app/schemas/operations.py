@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import Annotated, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 MAX_COLUMNS_PER_OPERATION = 5000
 ColumnName = Annotated[str, StringConstraints(max_length=1000)]
@@ -145,6 +145,39 @@ class SplitColumn(_Op):
         if len(set(names)) != len(names):
             raise ValueError("the new column names must be different from each other")
         return names
+
+
+class SplitName(_Op):
+    """Split full names into title, first, middle and last name and suffix, e.g. "Dr. Ahmed Raza Khan Jr.".
+
+    Leave out the title column to drop titles, the middle column to keep middle names with the first name,
+    or the suffix column to keep suffixes with the last name.
+    """
+
+    type: Literal["split_name"]
+    column: ColumnName
+    title_column: NewColumnName | None = "Title"
+    first_column: NewColumnName = "First name"
+    middle_column: NewColumnName | None = "Middle name"
+    last_column: NewColumnName = "Last name"
+    suffix_column: NewColumnName | None = "Suffix"
+    keep_original: bool = True
+
+    @field_validator("title_column", "first_column", "middle_column", "last_column", "suffix_column")
+    @classmethod
+    def _check_name(cls, value: str | None) -> str | None:
+        return None if value is None else _clean_new_name(value)
+
+    @model_validator(mode="after")
+    def _check_unique(self) -> "SplitName":
+        names = self.new_names()
+        if len(set(names)) != len(names):
+            raise ValueError("the new column names must be different from each other")
+        return self
+
+    def new_names(self) -> list[str]:
+        return [n for n in (self.title_column, self.first_column, self.middle_column, self.last_column,
+                            self.suffix_column) if n is not None]
 
 
 class MergeColumns(_Op):
@@ -496,6 +529,7 @@ Operation = Annotated[
         RemoveEmpty,
         FindReplace,
         SplitColumn,
+        SplitName,
         MergeColumns,
         StandardizePhone,
         StandardizeCountry,
@@ -517,7 +551,7 @@ Operation = Annotated[
 OPERATION_MODELS: dict[str, type[_Op]] = {
     m.model_fields["type"].annotation.__args__[0]: m  # type: ignore[union-attr]
     for m in (RemoveDuplicates, MissingValues, TrimWhitespace, StandardizeText, CleanColumnNames, ConvertType, RemoveEmpty,
-              FindReplace, SplitColumn, MergeColumns, StandardizePhone, StandardizeCountry, CleanEmail, CleanNumbers, MapValues, NearDuplicates, FlagRows,
+              FindReplace, SplitColumn, SplitName, MergeColumns, StandardizePhone, StandardizeCountry, CleanEmail, CleanNumbers, MapValues, NearDuplicates, FlagRows,
               OrganizeColumns, SortRows, CombineFiles, FilterRows, FillDown, FixText)
 }
 

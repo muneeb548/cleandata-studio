@@ -245,7 +245,7 @@ def test_operations_catalog():
     r = client.get("/api/operations")
     assert r.status_code == 200
     types = {o["type"]: o for o in r.json()}
-    assert len(types) == 23 and types["remove_duplicates"]["may_remove_data"] is True
+    assert len(types) == 24 and types["remove_duplicates"]["may_remove_data"] is True
     assert types["combine_files"]["may_remove_data"] is True  # an inner join removes unmatched rows
     assert types["organize_columns"]["may_remove_data"] is True and types["sort_rows"]["may_remove_data"] is False
     assert types["trim_whitespace"]["may_remove_data"] is False
