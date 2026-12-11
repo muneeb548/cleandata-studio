@@ -4,6 +4,7 @@
  */
 import type { LucideIcon } from "lucide-react";
 import {
+  ArrowDown,
   ArrowDownUp,
   BarChart3,
   CaseSensitive,
@@ -23,6 +24,8 @@ import {
   Banknote,
   Flag,
   Globe,
+  Languages,
+  ListFilter,
   ListChecks,
   Mail,
   Phone,
@@ -106,6 +109,9 @@ export const OPERATIONS: OperationInfo[] = [
   { icon: Split, title: "Split and merge columns", description: "Full name into first and last name, or several columns into one." },
   { icon: Users, title: "Near-duplicates", description: "Find the same record written differently, even with small spelling mistakes." },
   { icon: Flag, title: "Flag rows for review", description: "Missing, invalid or out-of-range values (age 0–100), without changing data." },
+  { icon: ListFilter, title: "Keep or remove rows", description: "Remove test or cancelled rows, or keep only one country or one year." },
+  { icon: ArrowDown, title: "Fill down", description: "Fill blank cells with the value above, as in grouped report exports." },
+  { icon: Languages, title: "Fix broken characters", description: "“CafÃ©” becomes “Café”; odd and invisible spaces are removed." },
   { icon: TableProperties, title: "Organize columns and sort", description: "Rename, remove and reorder columns for a CRM import; sort rows." },
   { icon: FileSpreadsheet, title: "Coloured Excel download", description: "Cells that still need a look are highlighted, with a colour key." },
   { icon: History, title: "Activity log", description: "Every applied step is recorded with what it changed." },

@@ -159,6 +159,11 @@ def _candidates(df: pd.DataFrame) -> tuple[list[tuple[dict, str, bool, str | Non
         out.append(({"type": "remove_duplicates", "keep": "first"}, "Remove exact duplicate rows", has_id,
                     None if has_id else "There is no ID or email column, so identical rows might be real repeat "
                                         "entries (for example two equal orders). Tick only if they are copies."))
+    broken = [i["column"] for i in profiling.detect_issues(df) if str(i["id"]).startswith("encoding:")]
+    if broken:
+        # First: garbled letters and odd spaces would otherwise split one value into several spellings.
+        out.append(({"type": "fix_text", "columns": broken, "html_entities": True},
+                    f"Fix broken characters in {', '.join(broken)}", True, None))
     out.append(({"type": "trim_whitespace", "columns": []}, "Remove extra spaces", True, None))
     placeholder = _placeholder_step(df)
     if placeholder:

@@ -305,6 +305,30 @@ def _n(count: int, word: str) -> str:
     return f"{count:,} {word}{'es' if word.endswith(('s', 'x', 'ch', 'sh')) else 's'}"
 
 
+# Characters that only show up in garbled text, odd spaces, invisible characters or HTML codes.
+# A cheap filter: only values that contain one of them are checked with ftfy.
+_SUSPECT_TEXT = re.compile("[\u00c2\u00c3\u00c5\u00e2\u00d0\u00d8\u00d9\u00ef\u00a0\u2007\u202f\u2000-\u200b"
+                           "\u2060\ufeff\u00ad\u3000\ufffd]|&(?:#\\d+|#x[0-9a-fA-F]+|[A-Za-z]+);")
+
+
+def broken_text_values(text: pd.Series) -> tuple[int, str | None]:
+    """(number of values, first example) whose characters "Fix broken characters" would repair."""
+    suspect = text[text.str.contains(_SUSPECT_TEXT, regex=True).fillna(False).astype(bool)]
+    if not len(suspect):
+        return 0, None
+    try:
+        from app.services.operations import fix_text_value
+        counts = suspect.value_counts(sort=False)
+        broken = [v for v in counts.index[:20000] if fix_text_value(str(v)) != v]
+    except Exception:  # ftfy missing or a value it cannot read: never break the report
+        return 0, None
+    if not broken:
+        return 0, None
+    bad = set(broken)
+    first = next(v for v in suspect.tolist() if v in bad)
+    return int(counts[broken].sum()), str(first)
+
+
 def detect_issues(df: pd.DataFrame, profiles: list[dict] | None = None, stats: dict | None = None) -> list[dict]:
     issues: list[dict] = []
     rows = len(df)
@@ -367,6 +391,12 @@ def detect_issues(df: pd.DataFrame, profiles: list[dict] | None = None, stats: d
                 add(f"whitespace:{col}", "low", f'Extra spaces in "{col}"',
                     f"{_n(padded, 'value')} with leading or trailing spaces.", column=col, count=padded,
                     operation="trim_whitespace")
+            n_broken, broken_example = broken_text_values(text)
+            if n_broken:
+                add(f"encoding:{col}", "medium", f'Broken characters in "{col}"',
+                    f"{_n(n_broken, 'value')} with garbled letters (such as \"Ã©\" instead of \"é\"), odd spaces, "
+                    "invisible characters or HTML codes such as &amp;.",
+                    column=col, count=n_broken, operation="fix_text", example=broken_example[:100])
             if ws_only:
                 add(f"blank:{col}", "low", f'Blank-looking values in "{col}"',
                     f"{_n(ws_only, 'value')} containing only spaces. Trimming turns them into missing values.",

@@ -2,7 +2,7 @@
  * Pure helpers that turn the cleaning form state into an API operation.
  * Kept free of React so they are easy to unit test.
  */
-import type { ColumnProfile, FlagRule, JoinHow, JoinKey, Operation, OperationType, SortKey } from "@/api/types";
+import type { ColumnProfile, FilterRule, FlagRule, JoinHow, JoinKey, Operation, OperationType, SortKey } from "@/api/types";
 
 /** "mark_missing" is a shortcut that builds a map_values operation (listed words → empty). */
 export type CleanChoice = OperationType | "outliers" | "mark_missing";
@@ -93,6 +93,16 @@ export type FormState = {
   cfMatchName: string;
   /** columns to bring from the other file (empty = all except the match columns) */
   cfColumns: string[];
+  /** filter_rows: the conditions, how they combine and what happens to matching rows */
+  filterRules: FilterRule[];
+  filterMatch: "any" | "all";
+  filterAction: "remove" | "keep";
+  filterRegion: string;
+  filterRegionColumn: string;
+  fillColumns: string[];
+  fixAll: boolean;
+  fixColumns: string[];
+  fixHtml: boolean;
 };
 
 export const DEFAULT_FORM: FormState = {
@@ -176,6 +186,15 @@ export const DEFAULT_FORM: FormState = {
   cfMatchOn: false,
   cfMatchName: "match_status",
   cfColumns: [],
+  filterRules: [],
+  filterMatch: "any",
+  filterAction: "remove",
+  filterRegion: "",
+  filterRegionColumn: "",
+  fillColumns: [],
+  fixAll: true,
+  fixColumns: [],
+  fixHtml: true,
 };
 
 /** Words typed in the "mark as missing" box, split on commas or new lines. */
@@ -208,6 +227,23 @@ export const FLAG_CHECKS: { value: FlagRule["check"]; label: string }[] = [
   { value: "out_of_range", label: "Outside an allowed range (e.g. age 0–100)" },
 ];
 
+export const FILTER_CHECKS: { value: FilterRule["check"]; label: string }[] = [
+  { value: "is_one_of", label: "Is one of these values" },
+  { value: "contains", label: "Contains this text" },
+  { value: "missing", label: "Is empty" },
+  { value: "not_missing", label: "Is not empty" },
+  { value: "invalid_email", label: "Is not a valid email" },
+  { value: "invalid_phone", label: "Is not a valid phone number" },
+  { value: "not_number", label: "Is not a number" },
+  { value: "not_date", label: "Is not a date" },
+  { value: "out_of_range", label: "Is outside a range (e.g. 2024 only)" },
+];
+
+/** Values typed in a filter box, split on commas or new lines (empty pieces dropped). */
+export function filterValues(text: string): string[] {
+  return [...new Set(text.split(/[,\n]/).map((v) => v.trim()).filter(Boolean))];
+}
+
 export const isNumeric = (c: Pick<ColumnProfile, "type">) => c.type === "integer" || c.type === "decimal";
 
 /** Why a column cannot be used for a given choice (null = eligible). */
@@ -224,6 +260,7 @@ export function columnRestriction(choice: CleanChoice, form: FormState, col: Col
     case "clean_email":
     case "map_values":
     case "mark_missing":
+    case "fix_text":
       return col.is_text ? null : "Not text";
     default:
       return null;
@@ -460,6 +497,30 @@ export function buildOperation(choice: CleanChoice, f: FormState): BuildResult {
         },
       };
     }
+    case "filter_rows": {
+      if (!f.filterRules.length) return { error: "Add at least one condition." };
+      const region = /^[A-Za-z]{2}$/.test(f.filterRegion) ? f.filterRegion.toUpperCase() : null;
+      const rules: FilterRule[] = [];
+      for (const r of f.filterRules) {
+        if (r.check === "is_one_of" || r.check === "contains") {
+          const values = (r.values ?? []).filter((v) => v.trim());
+          if (!values.length) return { error: `Type at least one value for “${r.column}”.` };
+          rules.push({ column: r.column, check: r.check, values, ignore_case: r.ignore_case ?? true });
+        } else if (r.check === "out_of_range") {
+          rules.push({ column: r.column, check: r.check, min: r.min?.trim() || null, max: r.max?.trim() || null });
+        } else if (r.check === "invalid_phone") {
+          rules.push({ column: r.column, check: r.check, region, region_column: f.filterRegionColumn || null });
+        } else {
+          rules.push({ column: r.column, check: r.check });
+        }
+      }
+      return { operation: { type: "filter_rows", rules, match: f.filterMatch, action: f.filterAction } };
+    }
+    case "fill_down":
+      return f.fillColumns.length ? { operation: { type: "fill_down", columns: f.fillColumns } } : { error: "Select at least one column." };
+    case "fix_text":
+      if (!f.fixAll && !f.fixColumns.length) return { error: "Select at least one column." };
+      return { operation: { type: "fix_text", columns: f.fixAll ? [] : f.fixColumns, html_entities: f.fixHtml } };
     case "outliers":
       return { error: "Outlier review does not change data." };
   }
@@ -539,6 +600,13 @@ export function formForIssue(choice: CleanChoice, column: string | null | undefi
     case "standardize_country":
       f.countryColumns = one;
       break;
+    case "fix_text":
+      f.fixAll = !one.length;
+      f.fixColumns = one;
+      break;
+    case "fill_down":
+      f.fillColumns = one;
+      break;
     case "clean_numbers":
       f.numColumns = one;
       break;
@@ -577,6 +645,9 @@ export const CHOICES: { id: CleanChoice; label: string; description: string }[] 
   { id: "map_values", label: "Map values", description: "Replace many values at once from a table." },
   { id: "flag_rows", label: "Flag rows for review", description: "Add a column explaining which rows need attention." },
   { id: "combine_files", label: "Combine files", description: "Add rows or columns from another file (like VLOOKUP)." },
+  { id: "filter_rows", label: "Keep or remove rows", description: "Remove test or cancelled rows, or keep one country." },
+  { id: "fill_down", label: "Fill down", description: "Fill empty cells with the value above (grouped reports)." },
+  { id: "fix_text", label: "Fix broken characters", description: "CafÃ© → Café, odd spaces, invisible characters." },
 ];
 
 export type CategoryId =
@@ -591,13 +662,14 @@ export type CategoryId =
   | "split"
   | "phone"
   | "flags"
+  | "filter"
   | "combine";
 
 /** Operations grouped the way users think about cleaning. */
 export const CATEGORIES: { id: CategoryId; label: string; description: string; choices: CleanChoice[] }[] = [
   { id: "duplicates", label: "Duplicates", description: "Exact and near-duplicates", choices: ["remove_duplicates", "near_duplicates"] },
-  { id: "missing", label: "Missing values", description: "Fill, remove or mark empty cells", choices: ["missing_values", "mark_missing"] },
-  { id: "text", label: "Text cleaning", description: "Spaces and capitalisation", choices: ["trim_whitespace", "standardize_text"] },
+  { id: "missing", label: "Missing values", description: "Fill, remove or mark empty cells", choices: ["missing_values", "mark_missing", "fill_down"] },
+  { id: "text", label: "Text cleaning", description: "Spaces, capitals, broken characters", choices: ["trim_whitespace", "standardize_text", "fix_text"] },
   { id: "columns", label: "Columns & sorting", description: "Rename, remove, reorder, sort", choices: ["organize_columns", "sort_rows", "clean_column_names"] },
   { id: "types", label: "Data types", description: "Numbers, dates, currencies", choices: ["convert_type", "clean_numbers"] },
   { id: "outliers", label: "Outliers", description: "Review unusual numbers", choices: ["outliers"] },
@@ -605,6 +677,7 @@ export const CATEGORIES: { id: CategoryId; label: string; description: string; c
   { id: "replace", label: "Find & replace", description: "Change one or many values", choices: ["find_replace", "map_values"] },
   { id: "split", label: "Split & merge", description: "Split or join columns", choices: ["split_column", "merge_columns"] },
   { id: "phone", label: "Contact details", description: "Phones, emails, countries", choices: ["standardize_phone", "clean_email", "standardize_country"] },
+  { id: "filter", label: "Keep or remove rows", description: "Filter rows by conditions", choices: ["filter_rows"] },
   { id: "flags", label: "Flag for review", description: "Mark rows that need checking", choices: ["flag_rows"] },
   { id: "combine", label: "Combine files", description: "Stack files or match rows (VLOOKUP)", choices: ["combine_files"] },
 ];

@@ -13,6 +13,7 @@ import {
   Flag,
   History,
   Info,
+  ListFilter,
   Phone,
   Plus,
   Replace,
@@ -29,7 +30,7 @@ import { ApiError, SESSION_GONE, api } from "@/api/client";
 import { AiSuggestMappings } from "./Ai";
 import { CombineFilesForm } from "./CombineFiles";
 import { CurrencyConvert } from "./CurrencyConvert";
-import type { ColumnProfile, ColumnValues, FlagRule, Operation, OperationPreview, OutlierReport, Profile } from "@/api/types";
+import type { ColumnProfile, ColumnValues, FilterRule, FlagRule, Operation, OperationPreview, OutlierReport, Profile } from "@/api/types";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Table, TD, TH, THead, TR } from "@/components/ui/table";
@@ -46,12 +47,14 @@ import {
   CATEGORIES,
   CHOICES,
   DEFAULT_FORM,
+  FILTER_CHECKS,
   FLAG_CHECKS,
   PHONE_REGIONS,
   buildOperation,
   categoryOf,
   mappingRows,
   columnRestriction,
+  filterValues,
   formForIssue,
   isNumeric,
   missingWords,
@@ -76,6 +79,7 @@ const CATEGORY_ICONS: Record<CategoryId, LucideIcon> = {
   split: Split,
   phone: Phone,
   flags: Flag,
+  filter: ListFilter,
   combine: FileSpreadsheet,
 };
 
@@ -101,6 +105,9 @@ const EXPLANATIONS: Record<CleanChoice, string> = {
   organize_columns: "Renames, removes and reorders columns, for example to match the columns a CRM or another system expects.",
   sort_rows: "Sorts the rows by one or more columns. Numbers sort as numbers, dates as dates, and the download keeps this order.",
   mark_missing: "Turns words that mean “no value” (Unknown, TBD, ---) into real empty cells, so they count as missing and can be filled.",
+  filter_rows: "Removes the rows that match your conditions (test entries, cancelled orders), or keeps only those rows (one country, one year).",
+  fill_down: "Fills empty cells with the value above them, as in exported reports where a group name is written only on its first row.",
+  fix_text: "Repairs garbled letters from badly saved files (“CafÃ©” → “Café”), odd and invisible spaces, and HTML codes such as &amp;. Correct text in any language is left as it is.",
   combine_files: "Adds another file to your data: its rows below yours, or its columns next to matching rows (like VLOOKUP). The other file is never changed.",
 };
 
@@ -123,6 +130,9 @@ const SHORT_LABELS: Partial<Record<CleanChoice, string>> = {
   clean_column_names: "Tidy names",
   missing_values: "Fill or remove",
   mark_missing: "Mark as missing",
+  fill_down: "Fill down",
+  fix_text: "Broken characters",
+  filter_rows: "Keep or remove rows",
 };
 
 function StepIndicator({ step }: { step: 1 | 2 | 3 }) {
@@ -583,6 +593,31 @@ function OperationForm({ choice, form, set, profile }: { choice: CleanChoice; fo
       return <CombineFilesForm form={form} set={set} cols={cols} />;
     case "flag_rows":
       return <FlagRulesForm form={form} set={set} cols={cols} />;
+    case "filter_rows":
+      return <FilterRowsForm form={form} set={set} cols={cols} />;
+
+    case "fill_down":
+      return (
+        <div className="space-y-4">
+          <p className="text-body text-muted-foreground">
+            Each empty cell gets the value of the nearest filled cell above it. Use it for columns such as region or category that are written only once per group. Cells at the very top with nothing above stay empty.
+          </p>
+          <ColumnPicker id="fill-cols" columns={cols} selected={form.fillColumns} onChange={(fillColumns) => set({ fillColumns })} showMissing />
+          <FieldHint>Choose only grouping columns. Filling a column such as phone or email this way would copy one person's details to another.</FieldHint>
+        </div>
+      );
+
+    case "fix_text":
+      return (
+        <div className="space-y-4">
+          <p className="text-body text-muted-foreground">
+            Files saved with the wrong encoding show letters such as “Ã©” instead of “é”. This repairs them, turns non-breaking and other odd spaces into normal spaces, and removes invisible characters. Text that is already correct, in any language, is not changed.
+          </p>
+          <Checkbox id="fix-all" checked={form.fixAll} onChange={(e) => set({ fixAll: e.target.checked })} label="Apply to all text columns" />
+          {!form.fixAll && <ColumnPicker id="fix-cols" columns={cols} selected={form.fixColumns} onChange={(fixColumns) => set({ fixColumns })} disabledReason={restrict} />}
+          <Checkbox id="fix-html" checked={form.fixHtml} onChange={(e) => set({ fixHtml: e.target.checked })} label="Turn HTML codes into characters" description="“Tom &amp; Jerry” becomes “Tom & Jerry”. Untick it if the column holds real HTML." />
+        </div>
+      );
 
     case "outliers":
       return null;
@@ -822,6 +857,156 @@ function SortRowsForm({ form, set, cols }: { form: FormState; set: (patch: Parti
         </div>
       </fieldset>
       <FieldHint>Text is sorted ignoring capitals. Row numbers in the preview still refer to the uploaded file.</FieldHint>
+    </div>
+  );
+}
+
+function FilterRowsForm({ form, set, cols }: { form: FormState; set: (patch: Partial<FormState>) => void; cols: ColumnProfile[] }) {
+  const [column, setColumn] = useState("");
+  const [check, setCheck] = useState<FilterRule["check"]>("is_one_of");
+  const [text, setText] = useState("");
+  const [ignoreCase, setIgnoreCase] = useState(true);
+  const [min, setMin] = useState("");
+  const [max, setMax] = useState("");
+  const needsValues = check === "is_one_of" || check === "contains";
+  const isRange = check === "out_of_range";
+  const values = filterValues(text);
+  const incomplete = !column || (needsValues && !values.length) || (isRange && !min.trim() && !max.trim());
+  const add = () => {
+    if (incomplete) return;
+    const rule: FilterRule = needsValues
+      ? { column, check, values, ignore_case: ignoreCase }
+      : isRange
+        ? { column, check, min: min.trim() || null, max: max.trim() || null }
+        : { column, check };
+    set({ filterRules: [...form.filterRules, rule] });
+    setText("");
+    setMin("");
+    setMax("");
+  };
+  const describe = (r: FilterRule) => {
+    const base = FILTER_CHECKS.find((c) => c.value === r.check)!.label.toLowerCase();
+    if (r.check === "is_one_of" || r.check === "contains") {
+      const shown = (r.values ?? []).slice(0, 4).map((v) => `“${v}”`).join(", ");
+      return `${r.check === "is_one_of" ? "is one of" : "contains"} ${shown}${(r.values ?? []).length > 4 ? " …" : ""}${r.ignore_case === false ? " (exact capitals)" : ""}`;
+    }
+    if (r.check === "out_of_range") {
+      if (r.min && r.max) return `is outside ${r.min} to ${r.max}`;
+      return r.min ? `is below ${r.min}` : `is above ${r.max}`;
+    }
+    return base;
+  };
+  const usesPhone = form.filterRules.some((r) => r.check === "invalid_phone");
+  return (
+    <div className="space-y-4">
+      <fieldset>
+        <legend className="mb-2 text-small font-medium text-slate-700">Rows that match</legend>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <RadioCard name="filter-action" value="remove" checked={form.filterAction === "remove"} onChange={() => set({ filterAction: "remove" })} label="Remove them" description="e.g. test entries, cancelled orders." />
+          <RadioCard name="filter-action" value="keep" checked={form.filterAction === "keep"} onChange={() => set({ filterAction: "keep" })} label="Keep only them" description="e.g. only customers from the US." />
+        </div>
+      </fieldset>
+      <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
+        <div className="space-y-1.5">
+          <Label htmlFor="filter-col">Column</Label>
+          <Select id="filter-col" value={column} onChange={(e) => setColumn(e.target.value)}>
+            <option value="">Choose a column…</option>
+            {cols.map((c) => (
+              <option key={c.name} value={c.name}>
+                {c.name}
+              </option>
+            ))}
+          </Select>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="filter-check">Condition</Label>
+          <Select id="filter-check" value={check} onChange={(e) => setCheck(e.target.value as FilterRule["check"])}>
+            {FILTER_CHECKS.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+          </Select>
+        </div>
+        <Button variant="secondary" onClick={add} disabled={incomplete}>
+          <Plus /> Add condition
+        </Button>
+      </div>
+      {needsValues && (
+        <div className="space-y-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="filter-values">{check === "is_one_of" ? "Values" : "Text to look for"}</Label>
+            <Input id="filter-values" value={text} maxLength={5000} placeholder={check === "is_one_of" ? "e.g. Cancelled, Refunded" : "e.g. @example.com, test"} onChange={(e) => setText(e.target.value)} />
+            <FieldHint>Separate several with commas. A row matches when it has any of them.</FieldHint>
+          </div>
+          <Checkbox id="filter-case" checked={ignoreCase} onChange={(e) => setIgnoreCase(e.target.checked)} label="Ignore capitals and outer spaces" description="“cancelled” also matches “ Cancelled ”." />
+        </div>
+      )}
+      {isRange && (
+        <div className="grid gap-2 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="filter-min">Smallest allowed value</Label>
+            <Input id="filter-min" value={min} maxLength={50} placeholder="e.g. 0 or 2024-01-01" onChange={(e) => setMin(e.target.value)} />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="filter-max">Largest allowed value</Label>
+            <Input id="filter-max" value={max} maxLength={50} placeholder="e.g. 100 or 2024-12-31" onChange={(e) => setMax(e.target.value)} />
+          </div>
+          <FieldHint className="sm:col-span-2">A row matches when its value is outside these limits. To keep only orders from 2024, choose “Remove them” with 2024-01-01 and 2024-12-31.</FieldHint>
+        </div>
+      )}
+      {form.filterRules.length > 0 ? (
+        <ul className="divide-y divide-border rounded-md border border-border">
+          {form.filterRules.map((r, i) => (
+            <li key={`${r.column}-${r.check}-${i}`} className="flex items-center justify-between gap-2 px-3 py-2 text-small">
+              <span>
+                <strong className="font-medium">{r.column}</strong> {describe(r)}
+              </span>
+              <Button variant="ghost" size="icon" aria-label={`Remove condition ${r.column} ${r.check}`} onClick={() => set({ filterRules: form.filterRules.filter((_, j) => j !== i) })}>
+                <X />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-caption text-muted-foreground">No conditions yet. Add one or more above.</p>
+      )}
+      {form.filterRules.length > 1 && (
+        <fieldset>
+          <legend className="mb-2 text-small font-medium text-slate-700">A row matches when</legend>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <RadioCard name="filter-match" value="any" checked={form.filterMatch === "any"} onChange={() => set({ filterMatch: "any" })} label="Any condition is true" />
+            <RadioCard name="filter-match" value="all" checked={form.filterMatch === "all"} onChange={() => set({ filterMatch: "all" })} label="Every condition is true" />
+          </div>
+        </fieldset>
+      )}
+      {usesPhone && (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="filter-region-col">Country column for phone checks (optional)</Label>
+            <Select id="filter-region-col" value={form.filterRegionColumn} onChange={(e) => set({ filterRegionColumn: e.target.value })}>
+              <option value="">None</option>
+              {cols.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="filter-region">{form.filterRegionColumn ? "If a row's country is empty or unknown, use" : "Country of phone numbers without a + code"}</Label>
+            <Select id="filter-region" value={form.filterRegion} onChange={(e) => set({ filterRegion: e.target.value })}>
+              <option value="">None: only accept numbers with a + country code</option>
+              {PHONE_REGIONS.map((code) => (
+                <option key={code} value={code}>
+                  {regionName(code)} ({code})
+                </option>
+              ))}
+            </Select>
+          </div>
+        </div>
+      )}
+      <FieldHint>The preview lists every row that will be removed. You can undo this step afterwards.</FieldHint>
     </div>
   );
 }
