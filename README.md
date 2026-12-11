@@ -34,6 +34,7 @@ CleanData Studio is a web application for cleaning messy tabular data without wr
   - Find and replace (exact or contains, case-sensitive option)
   - Map many values at once from a table of the column's distinct values (`Isb`, `ISB` → `Islamabad`)
   - Split a column (Full Name → First + Last, from the start or the end) and merge columns
+  - Split full names into title, first, middle and last name and suffix: "Dr. Ahmed Raza Khan Jr.", "Khan, Ahmed" and "Ahmed Khan, PhD" are understood, and words such as "van" or "bin" stay with the last name. Leave out the title, middle or suffix column to drop titles or keep those parts with the first or last name
   - Standardize phone numbers from any country (Google libphonenumber): national, international or E.164 format; the country can come from a column such as `country`
   - Standardize country names or ISO codes for all 249 ISO countries plus Kosovo, with common spellings, local names and three-letter codes
   - Clean email addresses (spaces, capitals, `mailto:`, optional provider typo fixes) and list invalid ones

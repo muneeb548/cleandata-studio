@@ -48,6 +48,7 @@ from app.schemas.operations import (  # noqa: E402,F401
     RemoveEmpty,
     SortRows,
     SplitColumn,
+    SplitName,
     StandardizeCountry,
     StandardizePhone,
     StandardizeText,
@@ -56,7 +57,7 @@ from app.schemas.operations import (  # noqa: E402,F401
 
 DESTRUCTIVE_TYPES = {"remove_duplicates", "remove_empty", "filter_rows"}
 # Operation types that can remove rows or columns with at least one of their settings.
-DATA_LOSS_TYPES = DESTRUCTIVE_TYPES | {"missing_values", "split_column", "merge_columns", "near_duplicates", "organize_columns",
+DATA_LOSS_TYPES = DESTRUCTIVE_TYPES | {"missing_values", "split_column", "split_name", "merge_columns", "near_duplicates", "organize_columns",
                                        "combine_files"}
 
 
@@ -64,7 +65,7 @@ def is_destructive(op: BaseModel) -> bool:
     """Operations that delete rows or columns need an explicit confirmation in the UI."""
     if op.type in DESTRUCTIVE_TYPES:
         return True
-    if op.type == "split_column":
+    if op.type in ("split_column", "split_name"):
         return not op.keep_original
     if op.type == "merge_columns":
         return not op.keep_originals
@@ -561,6 +562,136 @@ def split_column(df: pd.DataFrame, op: SplitColumn) -> OpResult:
         warnings.append(f'{_plural(single, "value")} in "{col}" had nothing to split, so only "{target}" was filled.')
     return OpResult(out, summary, cells_changed=filled_cells, columns_removed=len(removed), warnings=warnings,
                     details={"added_columns": list(op.names), "removed_columns": removed, "touched": list(op.names)})
+
+
+# --------------------------------------------------------------------------- split full names
+
+# Compared without dots and case, so "Dr", "Dr." and "DR" all match.
+NAME_TITLES = frozenset({
+    "mr", "mrs", "ms", "miss", "mx", "dr", "prof", "professor", "sir", "dame", "madam", "madame", "rev", "fr",
+    "hon", "capt", "captain", "col", "maj", "gen", "lt", "sgt", "brig", "cdr", "engr", "adv",
+})
+NAME_SUFFIXES = frozenset({
+    "jr", "sr", "ii", "iii", "iv", "phd", "md", "dds", "dvm", "esq", "cpa", "cfa", "mba", "pe", "pmp", "rn", "jd",
+})
+# Words that belong to the last name when they come just before it: "van Beethoven", "bin Salman", "de la Cruz".
+NAME_PARTICLES = frozenset({
+    "van", "von", "der", "den", "de", "del", "della", "di", "da", "du", "dos", "das", "la", "le", "st", "ter", "ten",
+    "bin", "binti", "bint", "ibn", "al", "el",
+})
+
+
+def _name_key(token: str) -> str:
+    return token.replace(".", "").lower()
+
+
+def parse_full_name(value: str) -> dict[str, str | None] | None:
+    """Split one full name into title, first, middle, last and suffix. None when the value is blank.
+
+    Handles "First Middle Last", "Last, First Middle", titles at the start ("Dr.", "Mr.") and suffixes
+    at the end ("Jr.", "PhD", also after a comma). Words such as "van" or "bin" join the last name.
+    Capitals are left as written.
+    """
+    segments = [" ".join(seg.split()) for seg in str(value).split(",")]
+    segments = [seg for seg in segments if seg]
+    if not segments:
+        return None
+    suffixes: list[str] = []
+    # Trailing comma parts made only of suffixes: "Ahmed Khan, Jr." / "Ahmed Khan, PhD, CPA"
+    while len(segments) > 1 and all(_name_key(t) in NAME_SUFFIXES for t in segments[-1].split()):
+        suffixes[:0] = segments.pop().split()
+    last_first = len(segments) == 2
+    if last_first:  # "Khan, Ahmed Raza"
+        surname = segments[0].split()
+        tokens = segments[1].split()
+    else:
+        surname = []
+        tokens = " ".join(segments).split()
+
+    titles: list[str] = []
+    while len(tokens) > 1 and _name_key(tokens[0]) in NAME_TITLES:
+        titles.append(tokens.pop(0))
+    # Suffixes at the end of a part ("Ahmed Khan Jr.", "Khan Jr., Ahmed"), never its only word.
+    for part in ([tokens, surname] if last_first else [tokens]):
+        while len(part) > 1 and _name_key(part[-1]) in NAME_SUFFIXES:
+            suffixes.insert(0, part.pop())
+
+    if last_first:
+        first, middle, last = tokens[:1], tokens[1:], surname
+    elif len(tokens) == 1:
+        first, middle, last = tokens, [], []
+    else:
+        j = len(tokens) - 1
+        while j - 1 >= 1 and _name_key(tokens[j - 1]) in NAME_PARTICLES:
+            j -= 1
+        first, middle, last = tokens[:1], tokens[1:j], tokens[j:]
+
+    def join(words: list[str]) -> str | None:
+        return " ".join(words) or None
+
+    return {"title": join(titles), "first": join(first), "middle": join(middle), "last": join(last),
+            "suffix": join(suffixes)}
+
+
+def split_name(df: pd.DataFrame, op: SplitName) -> OpResult:
+    col = _require_columns(df, [op.column])[0]
+    _require_text(df, [col], "Splitting names")
+    names = op.new_names()
+    _require_new_names(df, [n for n in names if op.keep_original or n != col])
+
+    text = df[col]
+    parsed = {v: parse_full_name(v) for v in pd.unique(text.dropna())}
+    targets = {"title": op.title_column, "first": op.first_column, "middle": op.middle_column,
+               "last": op.last_column, "suffix": op.suffix_column}
+    dropped_titles = one_word = 0
+    mapped: dict[str, dict] = {}
+    for value, parts in parsed.items():
+        if parts is None:
+            continue
+        parts = dict(parts)
+        if op.middle_column is None and parts["middle"]:
+            parts["first"] = f'{parts["first"]} {parts["middle"]}'
+        if op.suffix_column is None and parts["suffix"]:
+            parts["last"] = f'{parts["last"]} {parts["suffix"]}' if parts["last"] else parts["suffix"]
+        mapped[value] = parts
+    counts = text.value_counts(dropna=True)
+    for value, parts in mapped.items():
+        n = int(counts.get(value, 0))
+        if op.title_column is None and parts["title"]:
+            dropped_titles += n
+        if parts["first"] and not parts["last"]:
+            one_word += n
+
+    out = df.copy(deep=False)
+    position = list(df.columns).index(col)
+    removed: list[str] = []
+    if op.keep_original:
+        position += 1
+    else:
+        out = out.drop(columns=[col])
+        removed = [] if col in names else [col]  # a reused name is replaced, not removed
+    filled_cells = 0
+    i = 0
+    for part, name in targets.items():
+        if name is None:
+            continue
+        values = text.map(lambda v, p=part: mapped[v][p] if isinstance(v, str) and v in mapped else None)
+        series = pd.Series(values, index=df.index, dtype="object").astype(STRING_DTYPE)
+        filled_cells += int(series.notna().sum())
+        out.insert(position + i, name, series)
+        i += 1
+
+    summary = f'Split the names in "{col}" into {_plural(len(names), "column")}: {", ".join(names)}.'
+    if not op.keep_original:
+        summary += f' Replaced the original "{col}" column.' if col in names else f' Removed the original "{col}" column.'
+    warnings = []
+    if one_word:
+        warnings.append(f'{_plural(one_word, "name")} in "{col}" had only one word, so only "{op.first_column}" was filled.')
+    if dropped_titles:
+        warnings.append(f"Left out the title (such as Dr. or Mr.) from {_plural(dropped_titles, 'name')}, "
+                        "because no title column was chosen.")
+    return OpResult(out, summary, cells_changed=filled_cells, columns_removed=len(removed), warnings=warnings,
+                    details={"added_columns": names, "removed_columns": removed, "touched": names})
 
 
 def merge_columns(df: pd.DataFrame, op: MergeColumns) -> OpResult:
@@ -1640,6 +1771,7 @@ HANDLERS = {
     "remove_empty": remove_empty,
     "find_replace": find_replace,
     "split_column": split_column,
+    "split_name": split_name,
     "merge_columns": merge_columns,
     "standardize_phone": standardize_phone,
     "standardize_country": standardize_country,
@@ -1666,6 +1798,7 @@ LABELS = {
     "remove_empty": "Remove empty rows/columns",
     "find_replace": "Find and replace",
     "split_column": "Split column",
+    "split_name": "Split full names",
     "merge_columns": "Merge columns",
     "standardize_phone": "Standardize phone numbers",
     "standardize_country": "Standardize country names",

@@ -35,6 +35,16 @@ export type FormState = {
   splitNames: string[];
   splitFrom: "start" | "end";
   splitKeep: boolean;
+  snColumn: string;
+  snTitle: string;
+  snFirst: string;
+  snMiddle: string;
+  snLast: string;
+  snSuffix: string;
+  snUseTitle: boolean;
+  snUseMiddle: boolean;
+  snUseSuffix: boolean;
+  snKeep: boolean;
   mergeColumns: string[];
   mergeSeparator: string;
   mergeName: string;
@@ -133,6 +143,16 @@ export const DEFAULT_FORM: FormState = {
   splitNames: ["first_name", "last_name"],
   splitFrom: "start",
   splitKeep: true,
+  snColumn: "",
+  snTitle: "Title",
+  snFirst: "First name",
+  snMiddle: "Middle name",
+  snLast: "Last name",
+  snSuffix: "Suffix",
+  snUseTitle: true,
+  snUseMiddle: true,
+  snUseSuffix: true,
+  snKeep: true,
   mergeColumns: [],
   mergeSeparator: " ",
   mergeName: "",
@@ -256,6 +276,7 @@ export function columnRestriction(choice: CleanChoice, form: FormState, col: Col
     case "standardize_text":
     case "find_replace":
     case "split_column":
+    case "split_name":
     case "standardize_country":
     case "clean_email":
     case "map_values":
@@ -338,6 +359,30 @@ export function buildOperation(choice: CleanChoice, f: FormState): BuildResult {
           names,
           split_from: f.splitFrom,
           keep_original: f.splitKeep,
+        },
+      };
+    }
+    case "split_name": {
+      if (!f.snColumn) return { error: "Choose the column with the full names." };
+      const pick = (use: boolean, name: string) => (use ? name.trim() : null);
+      const title = pick(f.snUseTitle, f.snTitle);
+      const middle = pick(f.snUseMiddle, f.snMiddle);
+      const suffix = pick(f.snUseSuffix, f.snSuffix);
+      const first = f.snFirst.trim();
+      const last = f.snLast.trim();
+      const names = [title, first, middle, last, suffix].filter((n): n is string => n !== null);
+      if (names.some((n) => !n)) return { error: "Give every new column a name." };
+      if (new Set(names).size !== names.length) return { error: "The new column names must be different." };
+      return {
+        operation: {
+          type: "split_name",
+          column: f.snColumn,
+          title_column: title,
+          first_column: first,
+          middle_column: middle,
+          last_column: last,
+          suffix_column: suffix,
+          keep_original: f.snKeep,
         },
       };
     }
@@ -637,6 +682,7 @@ export const CHOICES: { id: CleanChoice; label: string; description: string }[] 
   { id: "find_replace", label: "Find and replace", description: "Replace values in selected columns." },
   { id: "outliers", label: "Review outliers", description: "IQR check for numeric columns. Read-only." },
   { id: "split_column", label: "Split column", description: "One column into several, e.g. first and last name." },
+  { id: "split_name", label: "Split full names", description: "Dr. Ahmed Raza Khan Jr. → title, first, middle, last, suffix." },
   { id: "merge_columns", label: "Merge columns", description: "Several columns into one new column." },
   { id: "standardize_phone", label: "Standardize phone numbers", description: "One format for numbers from any country." },
   { id: "standardize_country", label: "Standardize country names", description: "USA, U.S.A., america → United States." },
@@ -675,7 +721,7 @@ export const CATEGORIES: { id: CategoryId; label: string; description: string; c
   { id: "outliers", label: "Outliers", description: "Review unusual numbers", choices: ["outliers"] },
   { id: "empty", label: "Empty rows & columns", description: "Drop fully empty rows or columns", choices: ["remove_empty"] },
   { id: "replace", label: "Find & replace", description: "Change one or many values", choices: ["find_replace", "map_values"] },
-  { id: "split", label: "Split & merge", description: "Split or join columns", choices: ["split_column", "merge_columns"] },
+  { id: "split", label: "Split & merge", description: "Split or join columns", choices: ["split_column", "split_name", "merge_columns"] },
   { id: "phone", label: "Contact details", description: "Phones, emails, countries", choices: ["standardize_phone", "clean_email", "standardize_country"] },
   { id: "filter", label: "Keep or remove rows", description: "Filter rows by conditions", choices: ["filter_rows"] },
   { id: "flags", label: "Flag for review", description: "Mark rows that need checking", choices: ["flag_rows"] },

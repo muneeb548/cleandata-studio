@@ -94,6 +94,7 @@ const EXPLANATIONS: Record<CleanChoice, string> = {
   remove_empty: "Removes rows and columns in which every cell is empty.",
   find_replace: "Replaces a specific value or piece of text in the columns you choose.",
   split_column: "Splits one column into several new columns, for example a full name into first and last name.",
+  split_name: "Splits full names into title, first, middle and last name and suffix. It understands “Khan, Ahmed”, titles such as Dr. and Mr., suffixes such as Jr. and PhD, and last names such as “van Beethoven” or “bin Salman”.",
   merge_columns: "Joins several columns into one new column, for example first and last name into a full name.",
   standardize_phone: "Writes phone numbers from any country in one format and lists the ones that are not real numbers.",
   standardize_country: "Writes every country the same way, so “USA”, “U.S.A.” and “america” all become “United States”.",
@@ -115,6 +116,7 @@ const SHORT_LABELS: Partial<Record<CleanChoice, string>> = {
   trim_whitespace: "Trim spaces",
   standardize_text: "Change case",
   split_column: "Split",
+  split_name: "Full names",
   merge_columns: "Merge",
   standardize_phone: "Phone numbers",
   clean_email: "Emails",
@@ -419,6 +421,56 @@ function OperationForm({ choice, form, set, profile }: { choice: CleanChoice; fo
             </div>
           </fieldset>
           <Checkbox id="split-keep" checked={form.splitKeep} onChange={(e) => set({ splitKeep: e.target.checked })} label="Keep the original column" description="Untick to remove it after splitting." />
+        </div>
+      );
+    }
+
+    case "split_name": {
+      const textCols = cols.filter((c) => c.is_text);
+      const parts: { key: string; label: string; value: string; field: "snTitle" | "snFirst" | "snMiddle" | "snLast" | "snSuffix"; use?: "snUseTitle" | "snUseMiddle" | "snUseSuffix"; off?: string }[] = [
+        { key: "title", label: "Title", value: form.snTitle, field: "snTitle", use: "snUseTitle", off: "Titles such as Dr. and Mr. are left out." },
+        { key: "first", label: "First name", value: form.snFirst, field: "snFirst" },
+        { key: "middle", label: "Middle name", value: form.snMiddle, field: "snMiddle", use: "snUseMiddle", off: "Middle names stay with the first name." },
+        { key: "last", label: "Last name", value: form.snLast, field: "snLast" },
+        { key: "suffix", label: "Suffix", value: form.snSuffix, field: "snSuffix", use: "snUseSuffix", off: "Suffixes such as Jr. stay with the last name." },
+      ];
+      return (
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <Label htmlFor="sn-col">Column with full names</Label>
+            <Select id="sn-col" value={form.snColumn} onChange={(e) => set({ snColumn: e.target.value })}>
+              <option value="">Choose a text column…</option>
+              {textCols.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <fieldset className="space-y-2">
+            <legend className="mb-2 text-small font-medium text-slate-700">New columns</legend>
+            {parts.map((p) => {
+              const on = p.use ? form[p.use] : true;
+              return (
+                <div key={p.key} className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    {p.use ? (
+                      <Checkbox id={`sn-use-${p.key}`} checked={on} onChange={(e) => set({ [p.use!]: e.target.checked } as Partial<FormState>)} label={p.label} />
+                    ) : (
+                      <span className="text-small font-medium text-slate-700">{p.label}</span>
+                    )}
+                  </div>
+                  {on ? (
+                    <Input aria-label={`${p.label} column name`} value={p.value} maxLength={200} onChange={(e) => set({ [p.field]: e.target.value } as Partial<FormState>)} />
+                  ) : (
+                    <FieldHint>{p.off}</FieldHint>
+                  )}
+                </div>
+              );
+            })}
+          </fieldset>
+          <FieldHint>Capitals are kept as written. Names with one word go to the first name only. Check the preview for names written in an unusual order.</FieldHint>
+          <Checkbox id="sn-keep" checked={form.snKeep} onChange={(e) => set({ snKeep: e.target.checked })} label="Keep the original column" description="Untick to remove it after splitting." />
         </div>
       );
     }
@@ -1347,6 +1399,7 @@ export function CleanPanel() {
       phoneRegionColumn: names.has(f.phoneRegionColumn) ? f.phoneRegionColumn : "",
       flagRegionColumn: names.has(f.flagRegionColumn) ? f.flagRegionColumn : "",
       splitColumn: names.has(f.splitColumn) ? f.splitColumn : "",
+      snColumn: names.has(f.snColumn) ? f.snColumn : "",
       flagRules: f.flagRules.filter((r) => names.has(r.column)),
     }));
   }, [profile]);
